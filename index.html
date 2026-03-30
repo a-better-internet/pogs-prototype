@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>POGs: 90s Virtual Milkcap Mechanics</title>
+    <style>
+        /* 90s Aesthetic & UI Typography */
+        @import url('https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Share+Tech+Mono&display=swap');
+
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: radial-gradient(circle at center, #2a0044 0%, #000000 100%);
+            font-family: 'Black Ops One', cursive;
+            color: #ffffff;
+            user-select: none;
+            touch-action: none;
+        }
+
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        /* Top Scoreboard */
+        #scoreboard {
+            display: flex;
+            justify-content: space-between;
+            padding: 20px 40px;
+            font-size: 36px;
+        }
+
+        .player {
+            opacity: 0.4;
+            transition: all 0.3s ease;
+            text-shadow: 3px 3px 0px #ff00ff, -3px -3px 0px #00ffff;
+        }
+
+        .player.active {
+            opacity: 1;
+            transform: scale(1.15);
+            color: #ffff00;
+        }
+
+        #p1-score { transform-origin: left top; }
+        #p2-score { transform-origin: right top; }
+
+        /* Central Crosshair & Messaging */
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: rgba(0, 255, 255, 0.4);
+            font-family: 'Share Tech Mono', monospace;
+            font-size: 32px;
+            pointer-events: none;
+            opacity: 0; /* Hidden in new aiming mode */
+        }
+
+        #message-center {
+            position: absolute;
+            top: 35%;
+            left: 50%;
+            transform: translate(-50%, -50%) scale(0.5);
+            font-size: 64px;
+            color: #ffff00;
+            text-shadow: 4px 4px 0px #ff00ff, -4px -4px 0px #00ffff, 0 0 20px #fff;
+            opacity: 0;
+            transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            text-align: center;
+            white-space: nowrap;
+        }
+
+        /* Power Meter - Moved to side */
+        #power-bar-container {
+            position: absolute;
+            right: 40px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 40px;
+            height: 50%;
+            border: 4px solid #00ffff;
+            border-radius: 12px;
+            background: rgba(0, 0, 0, 0.8);
+            overflow: hidden;
+            box-shadow: 0 0 15px rgba(0, 255, 255, 0.5);
+            opacity: 0; /* Hidden until dragging */
+            transition: opacity 0.3s ease;
+        }
+
+        #power-bar {
+            position: absolute;
+            bottom: 0;
+            width: 100%;
+            background: linear-gradient(to top, #00ffff, #ff00ff, #ffff00);
+            height: 0%;
+        }
+
+        #aim-instruction {
+            position: absolute;
+            bottom: 20%;
+            left: 50%;
+            transform: translateX(-50%);
+            font-family: 'Share Tech Mono', monospace;
+            color: #ffff00;
+            font-size: 20px;
+            font-weight: bold;
+            text-align: center;
+            text-shadow: 2px 2px 4px #000;
+            letter-spacing: 2px;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+
+        #controls-hint {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            font-family: 'Share Tech Mono', monospace;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 16px;
+            text-shadow: 1px 1px 2px #000;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- UI Overlay Layer -->
+    <div id="ui-layer">
+        <div id="scoreboard">
+            <div class="player active" id="p1-score">P1: 0</div>
+            <div class="player" id="p2-score">P2: 0</div>
+        </div>
+        
+        <div id="crosshair">[+]</div>
+        <div id="message-center">PLAYER 1 START</div>
+        
+        <div id="aim-instruction">
+            DRAG DOWN: POWER<br>
+            DRAG LEFT/RIGHT: SPIN
+        </div>
+
+        <div id="power-bar-container">
+            <div id="power-bar"></div>
+        </div>
+
+        <div id="controls-hint">
+            • Hover mouse to aim reticle<br>
+            • Click and drag to charge slam<br>
+            • Drag background to orbit camera
+        </div>
+    </div>
+
+    <!-- External Physics and Rendering Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script type="module">
+        import * as CANNON from 'https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js';
+
+        // --- 1. CORE ARCHITECTURE & PHYSICS CONSTANTS ---
+        const R_CAP = 2.0;       
+        const H_CAP = 0.2;       
+        const MASS_CAP = 1.0; 
+        
+        const R_SLAMMER = 2.1;
+        const H_SLAMMER = 0.6;
+        const MASS_SLAMMER = 25.0;
+
+        let state = 'AIMING'; // States: AIMING, SLAMMING, RESOLVING_DONE, GAME_OVER
+        let currentPlayer = 1;
+        let p1Score = 0;
+        let p2Score = 0;
+        let caps = [];
+        let sleepTimer = 0;
+
+        // --- 2. INITIALIZE THREE.JS (RENDERER) ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x1a0033, 0.012);
+
+        const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 18, 30);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.minDistance = 15;
+        controls.maxDistance = 50;
+        controls.maxPolarAngle = Math.PI / 2 - 0.1; 
+
+        // Lighting
+        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+        
+        const mainLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        mainLight.position.set(10, 40, 20);
+        mainLight.castShadow = true;
+        mainLight.shadow.mapSize.width = 2048;
+        mainLight.shadow.mapSize.height = 2048;
+        scene.add(mainLight);
+
+        const neonPink = new THREE.PointLight(0xff00ff, 1.2, 60);
+        neonPink.position.set(-20, 10, -10);
+        scene.add(neonPink);
+
+        const neonCyan = new THREE.PointLight(0x00ffff, 1.2, 60);
+        neonCyan.position.set(20, 10, 10);
+        scene.add(neonCyan);
+
+        // --- 3. INITIALIZE CANNON-ES (PHYSICS) ---
+        const world = new CANNON.World();
+        world.gravity.set(0, -98.2, 0); 
+        world.broadphase = new CANNON.SAPBroadphase(world);
+        world.solver.iterations = 50; // Increased for taller stack stability
+        world.solver.tolerance = 0.001;
+        world.allowSleep = true;
+
+        const matCardboard = new CANNON.Material('cardboard');
+        const matSlammer = new CANNON.Material('metal');
+        const matFloor = new CANNON.Material('asphalt');
+
+        // High stiffness and low relaxation prevents heavy stacks from sinking into the floor or each other
+        world.addContactMaterial(new CANNON.ContactMaterial(matCardboard, matCardboard, {
+            friction: 0.6, restitution: 0.1, contactEquationStiffness: 1e9, contactEquationRelaxation: 3
+        }));
+        world.addContactMaterial(new CANNON.ContactMaterial(matSlammer, matCardboard, {
+            friction: 0.4, restitution: 0.15, contactEquationStiffness: 1e9, contactEquationRelaxation: 3
+        }));
+        world.addContactMaterial(new CANNON.ContactMaterial(matCardboard, matFloor, {
+            friction: 0.8, restitution: 0.1, contactEquationStiffness: 1e9, contactEquationRelaxation: 3
+        }));
+        world.addContactMaterial(new CANNON.ContactMaterial(matSlammer, matFloor, {
+            friction: 0.5, restitution: 0.3, contactEquationStiffness: 1e9, contactEquationRelaxation: 3
+        }));
+
+        // --- 4. ENVIRONMENT & RETICLE ---
+        const canvas = document.createElement('canvas');
+        canvas.width = 512; canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#110022'; ctx.fillRect(0, 0, 512, 512);
+        ctx.strokeStyle = '#00ffff'; ctx.lineWidth = 3;
+        for(let i = 0; i <= 512; i += 64) {
+            ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+        }
+        ctx.strokeStyle = '#ff00ff'; ctx.lineWidth = 1;
+        for(let i = 32; i <= 512; i += 64) {
+            ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+        }
+        
+        const floorTex = new THREE.CanvasTexture(canvas);
+        floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
+        floorTex.repeat.set(20, 20);
+        
+        const floorGeo = new THREE.PlaneGeometry(200, 200);
+        const floorMeshMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.8 });
+        const floorMesh = new THREE.Mesh(floorGeo, floorMeshMat);
+        floorMesh.rotation.x = -Math.PI / 2;
+        floorMesh.receiveShadow = true;
+        scene.add(floorMesh);
+
+        // Replace infinitely thin Plane with a thick Box to prevent tunneling
+        const floorBody = new CANNON.Body({ mass: 0, material: matFloor });
+        floorBody.addShape(new CANNON.Box(new CANNON.Vec3(100, 10, 100)));
+        floorBody.position.set(0, -10, 0); // Top surface perfectly aligned at Y=0
+        world.addBody(floorBody);
+
+        // 3D Targeting Reticle
+        const reticleGeo = new THREE.RingGeometry(R_SLAMMER * 1.2, R_SLAMMER * 1.5, 32);
+        const reticleMat = new THREE.MeshBasicMaterial({ color: 0x00ffff, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
+        const reticle = new THREE.Mesh(reticleGeo, reticleMat);
+        reticle.rotation.x = -Math.PI / 2;
+        scene.add(reticle);
+
+        // --- 5. GAME OBJECTS ---
+        const capGeo = new THREE.CylinderGeometry(R_CAP, R_CAP, H_CAP, 32);
+        const capShape = new CANNON.Cylinder(R_CAP, R_CAP, H_CAP, 16);
+        
+        // Removed cylinderQuatAlign: cannon-es v0.20.0 aligns Cylinders to the Y-axis natively!
+        // Previously, rotating them 90 degrees caused the physics bodies to lie on their sides 
+        // while rendering upright, making them "sink" by their radius size into the floor.
+
+        const capMats = [
+            new THREE.MeshStandardMaterial({ color: 0xeeeeee, roughness: 0.9 }),
+            new THREE.MeshStandardMaterial({ color: 0x00ffff, roughness: 0.6, metalness: 0.2 }),
+            new THREE.MeshStandardMaterial({ color: 0xff00ff, roughness: 0.6, metalness: 0.2 }) 
+        ];
+
+        function initStack() {
+            caps = [];
+            for (let i = 0; i < 35; i++) { 
+                const mesh = new THREE.Mesh(capGeo, capMats);
+                mesh.castShadow = true; mesh.receiveShadow = true;
+                scene.add(mesh);
+
+                const body = new CANNON.Body({
+                    mass: MASS_CAP, material: matCardboard, type: CANNON.Body.STATIC,
+                    sleepSpeedLimit: 2.0, sleepTimeLimit: 0.3
+                });
+                body.addShape(capShape); // Applied directly without arbitrary rotation
+                body.position.set(0, (H_CAP * i * 1.05) + (H_CAP / 2), 0);
+                world.addBody(body);
+                caps.push({ mesh, body });
+            }
+        }
+
+        const slammerGeo = new THREE.CylinderGeometry(R_SLAMMER, R_SLAMMER, H_SLAMMER, 32);
+        const slammerShape = new CANNON.Cylinder(R_SLAMMER, R_SLAMMER, H_SLAMMER, 16);
+        const slammerMatMesh = new THREE.MeshStandardMaterial({ color: 0xffd700, metalness: 0.9, roughness: 0.2 });
+        const slammerMesh = new THREE.Mesh(slammerGeo, slammerMatMesh);
+        slammerMesh.castShadow = true;
+        scene.add(slammerMesh);
+
+        const slammerBody = new CANNON.Body({ mass: MASS_SLAMMER, material: matSlammer, sleepSpeedLimit: 2.0, sleepTimeLimit: 0.3 });
+        slammerBody.addShape(slammerShape); // Applied directly without arbitrary rotation
+        world.addBody(slammerBody);
+        
+        const slammer = { mesh: slammerMesh, body: slammerBody };
+        slammer.mesh.position.set(0, 200, 0); 
+        slammer.body.position.set(0, 200, 0); 
+
+        // --- 6. INTEGRATED 3D INPUT MECHANICS ---
+        const uiMessage = document.getElementById('message-center');
+        const p1ScoreEl = document.getElementById('p1-score');
+        const p2ScoreEl = document.getElementById('p2-score');
+        const powerBar = document.getElementById('power-bar');
+        const powerContainer = document.getElementById('power-bar-container');
+        const aimInstruction = document.getElementById('aim-instruction');
+
+        function triggerMessage(text) {
+            uiMessage.innerText = text;
+            uiMessage.style.opacity = '1';
+            uiMessage.style.transform = 'translate(-50%, -50%) scale(1.1)';
+            setTimeout(() => {
+                uiMessage.style.transform = 'translate(-50%, -50%) scale(0.5)';
+                if (state !== 'GAME_OVER') uiMessage.style.opacity = '0';
+            }, 1200);
+        }
+
+        // Raycasting and Input State
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        const aimPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -2.5); // Plane roughly at stack height
+        
+        let isDragging = false;
+        let dragStartX = 0;
+        let dragStartY = 0;
+        let currentPower = 0;
+        let currentSpin = 0;
+
+        window.addEventListener('pointermove', (e) => {
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+
+            if (state === 'AIMING' && !isDragging) {
+                // Free look and Reticle aiming
+                raycaster.setFromCamera(mouse, camera);
+                const target = new THREE.Vector3();
+                raycaster.ray.intersectPlane(aimPlane, target);
+                
+                if (target) {
+                    // Restrict aiming radius to keep it playable
+                    if (target.length() > 12) target.setLength(12);
+                    
+                    reticle.position.copy(target);
+                    reticle.position.y += 0.2; // Hover just above floor
+                    
+                    // Hover slammer directly above reticle ready to be charged
+                    slammer.mesh.position.set(target.x, 10, target.z);
+                    slammer.mesh.rotation.set(0, 0, 0);
+                }
+            } else if (state === 'AIMING' && isDragging) {
+                // Charging Power and Spin
+                const deltaY = e.clientY - dragStartY;
+                const deltaX = e.clientX - dragStartX;
+                
+                // Drag down to increase power (max at 30% screen height)
+                currentPower = Math.max(0, Math.min(deltaY / (window.innerHeight * 0.3), 1));
+                
+                // Drag left/right to impart angular torque
+                currentSpin = Math.max(-1, Math.min(deltaX / (window.innerWidth * 0.2), 1));
+
+                // Visual Feedback: Slammer rises and tilts
+                slammer.mesh.position.y = 10 + (currentPower * 18);
+                slammer.mesh.rotation.z = -currentSpin * Math.PI / 3; 
+                slammer.mesh.rotation.x = currentPower * Math.PI / 6; 
+                
+                // Update UI meter
+                powerBar.style.height = `${currentPower * 100}%`;
+                if (currentPower > 0.8) powerBar.style.background = '#ffff00';
+                else if (currentPower > 0.4) powerBar.style.background = '#ff00ff';
+                else powerBar.style.background = '#00ffff';
+            }
+        });
+
+        window.addEventListener('pointerdown', (e) => {
+            if (state !== 'AIMING') return;
+
+            raycaster.setFromCamera(mouse, camera);
+            const target = new THREE.Vector3();
+            raycaster.ray.intersectPlane(aimPlane, target);
+            
+            // Start charging only if clicking relatively near the play area
+            // Otherwise, allow OrbitControls to rotate the camera
+            if (target && target.length() < 18) {
+                isDragging = true;
+                dragStartX = e.clientX;
+                dragStartY = e.clientY;
+                controls.enabled = false; 
+                
+                powerContainer.style.opacity = '1';
+                aimInstruction.style.opacity = '1';
+                reticle.material.color.setHex(0xff00ff); // Change color to indicate lock
+            }
+        });
+
+        window.addEventListener('pointerup', (e) => {
+            if (state === 'AIMING' && isDragging) {
+                isDragging = false;
+                controls.enabled = true;
+                powerContainer.style.opacity = '0';
+                aimInstruction.style.opacity = '0';
+                reticle.material.color.setHex(0x00ffff);
+                
+                if (currentPower > 0.15) {
+                    executeSlam(currentPower, currentSpin, reticle.position);
+                } else {
+                    // Cancel throw if power is too weak
+                    currentPower = 0; currentSpin = 0;
+                    powerBar.style.height = `0%`;
+                }
+            }
+        });
+
+        function executeSlam(power, spin, targetPos) {
+            state = 'SLAMMING';
+            reticle.visible = false;
+            
+            // Unfreeze stack
+            caps.forEach(c => {
+                c.body.type = CANNON.Body.DYNAMIC;
+                c.body.wakeUp();
+            });
+
+            // Sync physics body to where the visual mesh was dragged
+            slammer.body.position.copy(slammer.mesh.position);
+            slammer.body.quaternion.copy(slammer.mesh.quaternion);
+            slammer.body.wakeUp();
+
+            // Calculate highly precise 3D trajectory towards the reticle
+            const direction = new THREE.Vector3().copy(targetPos).sub(slammer.mesh.position).normalize();
+            
+            const baseVelocity = 60;
+            const velocityMagnitude = baseVelocity + (power * 160);
+            
+            slammer.body.velocity.set(
+                direction.x * velocityMagnitude, 
+                direction.y * velocityMagnitude, 
+                direction.z * velocityMagnitude
+            );
+
+            // Apply GDD rotational torque (spin heavily modifies impact scatter)
+            slammer.body.angularVelocity.set(
+                spin * 30,           // X-axis tilt spin
+                power * 150,         // High-speed Y-axis stabilizing spin
+                -spin * 30           // Z-axis tilt spin
+            );
+            
+            triggerMessage("SLAM!");
+            currentPower = 0; currentSpin = 0;
+            powerBar.style.height = `0%`;
+        }
+
+        // --- 7. RESOLUTION & SCORING ---
+        function processResolution() {
+            let flippedThisTurn = 0;
+            const remainingCaps = [];
+
+            caps.forEach(cap => {
+                const localUp = new THREE.Vector3(0, 1, 0).applyQuaternion(cap.mesh.quaternion);
+                if (localUp.y < 0 || cap.body.position.y < -5) {
+                    flippedThisTurn++;
+                    scene.remove(cap.mesh); world.removeBody(cap.body);
+                } else {
+                    remainingCaps.push(cap);
+                }
+            });
+
+            caps = remainingCaps;
+            
+            if (currentPlayer === 1) p1Score += flippedThisTurn;
+            else p2Score += flippedThisTurn;
+
+            p1ScoreEl.innerText = `P1: ${p1Score}`;
+            p2ScoreEl.innerText = `P2: ${p2Score}`;
+
+            // Adjust winning condition for the taller stack (half of 35)
+            if (p1Score >= 18 || p2Score >= 18 || caps.length === 0) {
+                state = 'GAME_OVER';
+                let winMsg = p1Score === p2Score ? "TIE GAME!" : `PLAYER ${p1Score > p2Score ? 1 : 2} WINS!`;
+                uiMessage.style.transform = 'translate(-50%, -50%) scale(1.0)';
+                uiMessage.style.opacity = '1';
+                uiMessage.innerHTML = `${winMsg}<br><span style="font-size: 24px;">Refresh to play again</span>`;
+                return;
+            }
+
+            currentPlayer = currentPlayer === 1 ? 2 : 1;
+            document.getElementById('p1-score').className = `player ${currentPlayer === 1 ? 'active' : ''}`;
+            document.getElementById('p2-score').className = `player ${currentPlayer === 2 ? 'active' : ''}`;
+
+            setTimeout(restackPhase, 1500);
+        }
+
+        function restackPhase() {
+            caps.forEach((cap, index) => {
+                cap.body.type = CANNON.Body.STATIC;
+                cap.body.position.set(0, (H_CAP * index * 1.05) + (H_CAP / 2), 0);
+                cap.body.quaternion.set(0, 0, 0, 1);
+                cap.body.velocity.set(0, 0, 0); cap.body.angularVelocity.set(0, 0, 0);
+                cap.body.wakeUp();
+            });
+
+            slammer.mesh.position.set(0, 200, 0);
+            slammer.body.position.set(0, 200, 0); 
+            slammer.body.velocity.set(0, 0, 0); slammer.body.angularVelocity.set(0, 0, 0);
+            slammer.body.sleep();
+
+            state = 'AIMING';
+            reticle.visible = true;
+            triggerMessage(`PLAYER ${currentPlayer}'S TURN`);
+        }
+
+        // --- 8. MAIN SIMULATION LOOP ---
+        const clock = new THREE.Clock();
+        let slamDuration = 0;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = Math.min(clock.getDelta(), 0.1); 
+
+            // Run physics at 120Hz with up to 10 substeps to prevent fast thin objects from tunneling
+            world.step(1 / 120, delta, 10);
+
+            caps.forEach(cap => {
+                cap.mesh.position.copy(cap.body.position); cap.mesh.quaternion.copy(cap.body.quaternion);
+            });
+            
+            // Only sync visual mesh to body when actual physics are running
+            if (state !== 'AIMING') {
+                slammer.mesh.position.copy(slammer.body.position);
+                slammer.mesh.quaternion.copy(slammer.body.quaternion);
+            }
+
+            if (state === 'SLAMMING') {
+                slamDuration += delta;
+
+                // Batchelor Aerodynamic Dampening
+                const distToStack = slammer.body.position.y;
+                if (distToStack > 0.0 && distToStack < 6.0 && slammer.body.velocity.y < 0) {
+                    const dragMultiplier = 1.0 - Math.min(0.08 * (6.0 - distToStack), 0.99); 
+                    slammer.body.velocity.y *= dragMultiplier;
+                }
+
+                controls.target.lerp(slammer.mesh.position, 0.15);
+
+                let allSleeping = (slammer.body.sleepState === CANNON.Body.SLEEPING || slammer.body.position.y < -5 || slammer.body.velocity.lengthSquared() < 0.5);
+                caps.forEach(c => {
+                    if (c.body.sleepState !== CANNON.Body.SLEEPING && c.body.position.y > -5 && c.body.velocity.lengthSquared() > 0.5) {
+                        allSleeping = false;
+                    }
+                });
+
+                if (allSleeping || slamDuration > 6.0) {
+                    sleepTimer += delta;
+                    if (sleepTimer > 0.8) { 
+                        state = 'RESOLVING_DONE';
+                        sleepTimer = 0; slamDuration = 0;
+                        processResolution();
+                    }
+                } else {
+                    sleepTimer = 0;
+                }
+            } else if (state === 'AIMING') {
+                slamDuration = 0;
+                if (controls.target.lengthSq() > 0.1) {
+                    controls.target.lerp(new THREE.Vector3(0, 0, 0), 0.05);
+                }
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        initStack();
+        triggerMessage("PLAYER 1 START");
+        animate();
+    </script>
+</body>
+</html>
